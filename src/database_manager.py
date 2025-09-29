@@ -1,8 +1,9 @@
 from sqlalchemy.orm import Session
-from src.models.models import User, Profile, Category, Transaction, SavingsGoal
+from src.models.models import User, Profile, Category, Transaction, SavingsGoal, BudgetCap
 from src.utils.auth import hash_password, verify_password
-from datetime import datetime
+from datetime import datetime, timedelta
 from sqlalchemy import and_
+from src.utils.currency import upsert_rate, get_rate, convert_amount
 
 class DatabaseManager:
     def __init__(self, db_session: Session):
@@ -60,13 +61,14 @@ class DatabaseManager:
 
     def create_transaction(
         self, profile_id: int, category_id: int, date: datetime, amount: float, description: str, type: str,
-        is_manual: bool = True, original_description: str = None
+        is_manual: bool = True, original_description: str = None, currency: str | None = None
     ) -> Transaction:
         new_transaction = Transaction(
             profile_id=profile_id,
             category_id=category_id,
             date=date,
             amount=amount,
+            currency=currency,
             description=description,
             type=type,
             is_manual=is_manual,
@@ -106,6 +108,54 @@ class DatabaseManager:
             new_transactions.append(Transaction(**data))
         self.db_session.add_all(new_transactions)
         self.db_session.commit()
+
+    # Budget caps
+    def upsert_budget_cap(self, profile_id: int, category_id: int, month_start: datetime, cap_amount_base: float) -> BudgetCap:
+        row = (self.db_session.query(BudgetCap)
+               .filter(and_(BudgetCap.profile_id == profile_id,
+                            BudgetCap.category_id == category_id,
+                            BudgetCap.month_start == month_start))
+               .first())
+        if row:
+            row.cap_amount_base = cap_amount_base
+        else:
+            row = BudgetCap(profile_id=profile_id, category_id=category_id, month_start=month_start, cap_amount_base=cap_amount_base)
+            self.db_session.add(row)
+        self.db_session.commit()
+        self.db_session.refresh(row)
+        return row
+
+    def get_budget_cap(self, profile_id: int, category_id: int, month_start: datetime) -> BudgetCap | None:
+        return (self.db_session.query(BudgetCap)
+                .filter(and_(BudgetCap.profile_id == profile_id,
+                             BudgetCap.category_id == category_id,
+                             BudgetCap.month_start == month_start))
+                .first())
+
+    def get_spent_in_month_base(self, profile: Profile, category_id: int, month_start: datetime) -> float:
+        month_end = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(seconds=1)
+        txs = (self.db_session.query(Transaction)
+               .filter(and_(Transaction.profile_id == profile.id,
+                            Transaction.category_id == category_id,
+                            Transaction.type == 'expense',
+                            Transaction.date >= month_start,
+                            Transaction.date <= month_end))
+               .all())
+        total = 0.0
+        for t in txs:
+            cur = t.currency or profile.base_currency
+            total += convert_amount(self.db_session, t.date, t.amount, cur, profile.base_currency)
+        return total
+
+    # FX Helpers
+    def upsert_exchange_rate(self, date: datetime, from_currency: str, to_currency: str, rate: float):
+        return upsert_rate(self.db_session, date, from_currency, to_currency, rate)
+
+    def get_exchange_rate(self, date: datetime, from_currency: str, to_currency: str):
+        return get_rate(self.db_session, date, from_currency, to_currency)
+
+    def convert_amount(self, date: datetime, amount: float, from_currency: str, to_currency: str) -> float:
+        return convert_amount(self.db_session, date, amount, from_currency, to_currency)
 
     def create_savings_goal(self, profile_id: int, name: str, target_amount: float, end_date: datetime = None) -> SavingsGoal:
         new_goal = SavingsGoal(

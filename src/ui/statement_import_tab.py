@@ -124,6 +124,24 @@ class StatementImportTab(QWidget):
         type_map_layout.addWidget(self.type_column_combo)
         mapping_group_layout.addLayout(type_map_layout)
 
+        # Currency Column Mapping (optional)
+        currency_map_layout = QHBoxLayout()
+        currency_map_label = QLabel("Колонка валюты (опц.):")
+        self.currency_column_combo = QComboBox()
+        self.default_currency_combo = QComboBox()
+        # Default list: base currency first
+        base_cur = self.profile.base_currency if hasattr(self.profile, 'base_currency') and self.profile.base_currency else 'RUB'
+        unique_list = []
+        for cur in [base_cur, 'USD', 'EUR', 'RUB']:
+            if cur not in unique_list:
+                unique_list.append(cur)
+        self.default_currency_combo.addItems(unique_list)
+        currency_map_layout.addWidget(currency_map_label)
+        currency_map_layout.addWidget(self.currency_column_combo)
+        currency_map_layout.addWidget(QLabel("По умолчанию:"))
+        currency_map_layout.addWidget(self.default_currency_combo)
+        mapping_group_layout.addLayout(currency_map_layout)
+
         # Import Mapped Data Button
         self.import_mapped_data_button = QPushButton("Импортировать выбранные транзакции")
         self.import_mapped_data_button.clicked.connect(self._import_mapped_data)
@@ -178,12 +196,14 @@ class StatementImportTab(QWidget):
         self.amount_column_combo.clear()
         self.description_column_combo.clear()
         self.type_column_combo.clear()
+        self.currency_column_combo.clear()
 
         columns = ["-- Select --"] + df.columns.tolist()
         self.date_column_combo.addItems(columns)
         self.amount_column_combo.addItems(columns)
         self.description_column_combo.addItems(columns)
         self.type_column_combo.addItems(columns)
+        self.currency_column_combo.addItems(["-- Select --"] + df.columns.tolist())
 
         # Predict categories for new data
         descriptions_for_prediction = df[description_col_for_prediction].fillna("").tolist() if description_col_for_prediction != "-- Select --" else [" "] * len(df)
@@ -228,8 +248,10 @@ class StatementImportTab(QWidget):
         amount_col = self.amount_column_combo.currentText()
         description_col = self.description_column_combo.currentText()
         type_col = self.type_column_combo.currentText()
+        currency_col = self.currency_column_combo.currentText()
+        default_currency = self.default_currency_combo.currentText()
 
-        if "-- Select --" in [date_col, amount_col, description_col, type_col]:
+        if "-- Select --" in [date_col, amount_col, description_col, type_col, currency_col]:
             QMessageBox.warning(self, "Ошибка", "Пожалуйста, сопоставьте все обязательные столбцы.")
             return
 
@@ -245,7 +267,8 @@ class StatementImportTab(QWidget):
                 date_str = self.preview_table.item(row_idx, self.imported_df.columns.get_loc(date_col)).text()
                 amount_str = self.preview_table.item(row_idx, self.imported_df.columns.get_loc(amount_col)).text()
                 description = self.preview_table.item(row_idx, self.imported_df.columns.get_loc(description_col)).text()
-                type_str = self.preview_table.item(row_idx, self.imported_df.columns.get_loc(type_col)).text().lower()
+                type_str = self.preview_table.item(row_idx, self.imported_df.columns.get_loc(type_col)).text().lower() if type_col != "-- Select --" else ""
+                currency_value = self.preview_table.item(row_idx, self.imported_df.columns.get_loc(currency_col)).text().upper() if currency_col != "-- Select --" else default_currency
 
                 # Get confirmed category from QComboBox
                 category_combo: QComboBox = self.preview_table.cellWidget(row_idx, self.imported_df.shape[1] + 1)
@@ -259,6 +282,9 @@ class StatementImportTab(QWidget):
                 date_obj = datetime.strptime(date_str, '%Y-%m-%d') # Assuming YYYY-MM-DD format for simplicity
                 amount = float(amount_str)
 
+                if type_col == "-- Select --":
+                    # Infer type by amount sign if not provided
+                    type_str = 'income' if amount >= 0 else 'expense'
                 if type_str not in ['income', 'expense']:
                     raise ValueError(f"Неизвестный тип транзакции: {type_str}")
 
@@ -267,6 +293,7 @@ class StatementImportTab(QWidget):
                     "category_id": selected_category_id,
                     "date": date_obj,
                     "amount": amount,
+                    "currency": currency_value,
                     "description": description,
                     "type": type_str,
                     "is_manual": False, # Imported transaction

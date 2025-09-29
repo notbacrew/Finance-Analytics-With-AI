@@ -3,12 +3,11 @@ from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, 
                                QLineEdit, QPushButton, QComboBox, QDateEdit, QTextEdit, QTableView,
                                QHeaderView, QMessageBox, QRadioButton, QButtonGroup, QInputDialog)
 from PySide6.QtCore import Qt, QDate, Signal, Slot
-from PySide6.QtGui import QStandardItemModel, QStandardItem
+from PySide6.QtGui import QStandardItemModel, QStandardItem, QDoubleValidator
 from src.database_manager import DatabaseManager
 from database.database import SessionLocal
 from src.models.models import Profile, Category, Transaction
 from datetime import datetime
-from PySide6.QtGui import QDoubleValidator
 
 class TransactionsTab(QWidget):
     transaction_added = Signal() # Signal to notify when a transaction is added
@@ -67,6 +66,24 @@ class TransactionsTab(QWidget):
         amount_layout.addWidget(amount_label)
         amount_layout.addWidget(self.amount_input)
         entry_group_layout.addLayout(amount_layout)
+
+        # Currency
+        currency_layout = QHBoxLayout()
+        currency_label = QLabel("Валюта:")
+        self.currency_combo_box = QComboBox()
+        self.currency_combo_box.addItems([self.profile.base_currency or 'RUB', 'USD', 'EUR', 'RUB'])
+        # Ensure unique list with base first
+        seen = set()
+        items = []
+        for cur in [self.profile.base_currency or 'RUB', 'USD', 'EUR', 'RUB']:
+            if cur not in seen:
+                seen.add(cur)
+                items.append(cur)
+        self.currency_combo_box.clear()
+        self.currency_combo_box.addItems(items)
+        currency_layout.addWidget(currency_label)
+        currency_layout.addWidget(self.currency_combo_box)
+        entry_group_layout.addLayout(currency_layout)
 
         # Category
         category_layout = QHBoxLayout()
@@ -140,6 +157,7 @@ class TransactionsTab(QWidget):
         description = self.description_input.toPlainText().strip()
         category_id = self.category_combo_box.currentData()
         transaction_type = "income" if self.income_radio.isChecked() else "expense"
+        currency = self.currency_combo_box.currentText()
 
         try:
             amount = float(amount_str)
@@ -155,13 +173,30 @@ class TransactionsTab(QWidget):
             QMessageBox.warning(self, "Ошибка", "Сумма должна быть положительной.")
             return
 
+        # Budget cap check for expenses
+        if transaction_type == 'expense':
+            month_start = date.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            from src.models.models import BudgetCap
+            cap = self.db_session.query(BudgetCap).filter_by(profile_id=self.profile.id, category_id=category_id, month_start=month_start).first()
+            if cap:
+                # Convert intended amount to base currency and compare
+                from src.utils.currency import convert_amount
+                amount_base = convert_amount(self.db_session, date, amount, currency, self.profile.base_currency or 'RUB')
+                spent_base = self.db_manager.get_spent_in_month_base(self.profile, category_id, month_start)
+                if spent_base + amount_base > cap.cap_amount_base:
+                    over = spent_base + amount_base - cap.cap_amount_base
+                    reply = QMessageBox.question(self, "Превышение лимита", f"Лимит по категории будет превышен на {over:.2f} {self.profile.base_currency}. Всё равно добавить?", QMessageBox.Yes | QMessageBox.No)
+                    if reply == QMessageBox.No:
+                        return
+
         transaction = self.db_manager.create_transaction(
             profile_id=self.profile.id,
             category_id=category_id,
             date=date,
             amount=amount,
             description=description,
-            type=transaction_type
+            type=transaction_type,
+            currency=currency
         )
 
         if transaction:
@@ -175,7 +210,7 @@ class TransactionsTab(QWidget):
 
     def _load_transactions(self):
         self.transactions_table_model.clear()
-        self.transactions_table_model.setHorizontalHeaderLabels(["ID", "Дата", "Тип", "Категория", "Сумма", "Описание"])
+        self.transactions_table_model.setHorizontalHeaderLabels(["ID", "Дата", "Тип", "Категория", "Сумма", "Валюта", "Описание"])
 
         transactions = self.db_manager.get_transactions_for_profile(self.profile.id)
 
@@ -187,6 +222,7 @@ class TransactionsTab(QWidget):
                 QStandardItem("Доход" if transaction.type == "income" else "Расход"),
                 QStandardItem(category_name),
                 QStandardItem(f"{transaction.amount:.2f}"),
+                QStandardItem(transaction.currency or (self.profile.base_currency or 'RUB')),
                 QStandardItem(transaction.description if transaction.description else "")
             ]
             self.transactions_table_model.appendRow(items)
@@ -216,8 +252,8 @@ if __name__ == '__main__':
         expense_cat_food = db_session.query(Category).filter_by(profile_id=test_profile.id, name="Продукты").first()
 
         if income_cat and expense_cat_food:
-            db_manager.create_transaction(test_profile.id, income_cat.id, datetime(2025, 9, 20), 50000.00, "Зарплата за сентябрь", "income")
-            db_manager.create_transaction(test_profile.id, expense_cat_food.id, datetime(2025, 9, 21), 1500.00, "Покупка продуктов", "expense")
+            db_manager.create_transaction(test_profile.id, income_cat.id, datetime(2025, 9, 20), 50000.00, "Зарплата за сентябрь", "income", currency='RUB')
+            db_manager.create_transaction(test_profile.id, expense_cat_food.id, datetime(2025, 9, 21), 1500.00, "Покупка продуктов", "expense", currency='RUB')
             db_session.commit()
 
     transactions_tab = TransactionsTab(profile=test_profile)

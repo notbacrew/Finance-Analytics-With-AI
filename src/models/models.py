@@ -19,6 +19,7 @@ class Profile(Base):
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
     user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
+    base_currency = Column(String(3), nullable=False, default='RUB')
     user = relationship('User', back_populates='profiles')
     transactions = relationship('Transaction', back_populates='profile', cascade='all, delete-orphan')
     categories = relationship('Category', back_populates='profile', cascade='all, delete-orphan')
@@ -40,6 +41,7 @@ class Transaction(Base):
     category_id = Column(Integer, ForeignKey('categories.id'))
     date = Column(DateTime, nullable=False, default=datetime.now)
     amount = Column(Float, nullable=False)
+    currency = Column(String(3)) # Optional currency code; if None use profile.base_currency
     description = Column(Text)
     type = Column(String, nullable=False) # 'income' or 'expense'
     is_manual = Column(Boolean, default=True) # True if manually added, False if imported
@@ -47,6 +49,14 @@ class Transaction(Base):
     
     profile = relationship('Profile', back_populates='transactions')
     category = relationship('Category', back_populates='transactions')
+
+class ExchangeRate(Base):
+    __tablename__ = 'exchange_rates'
+    id = Column(Integer, primary_key=True)
+    date = Column(DateTime, nullable=False)
+    from_currency = Column(String(3), nullable=False)
+    to_currency = Column(String(3), nullable=False)
+    rate = Column(Float, nullable=False) # amount of to_currency per 1 from_currency
 
 class SavingsGoal(Base):
     __tablename__ = 'savings_goals'
@@ -59,3 +69,11 @@ class SavingsGoal(Base):
     end_date = Column(DateTime) # Optional target date
 
     profile = relationship('Profile', back_populates='savings_goals')
+
+class BudgetCap(Base):
+    __tablename__ = 'budget_caps'
+    id = Column(Integer, primary_key=True)
+    profile_id = Column(Integer, ForeignKey('profiles.id'), nullable=False)
+    category_id = Column(Integer, ForeignKey('categories.id'), nullable=False)
+    month_start = Column(DateTime, nullable=False) # first day of month
+    cap_amount_base = Column(Float, nullable=False) # in profile.base_currency
